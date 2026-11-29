@@ -17,6 +17,10 @@ All notable changes. Versions follow [semantic versioning](https://semver.org).
 * Concurrent searches wait for the model on the event loop, not in worker threads: only the search
   running inference holds a thread, so the default pool (CPUs + 4) stays free for the dense index and
   model loading.
+* `--inspire-requests` / `INSPIRE_MCP_INSPIRE_REQUESTS` (default 14): requests to INSPIRE per 5 s from one
+  process. INSPIRE's limit is per IP address, and the two replicas of the Kubernetes manifest usually
+  share one, so they could send 28 per 5 s and meet 429s exactly when busy: the manifest now gives each
+  7, and a rollout no longer starts a third pod (`maxSurge: 0`).
 
 ## 0.6.0
 

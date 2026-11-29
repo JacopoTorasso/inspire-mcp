@@ -189,7 +189,8 @@ Every option is a flag or an environment variable:
 | `INSPIRE_MCP_DENSE_INDEX` | | directory of the experimental local semantic index (below) |
 | `INSPIRE_MCP_RERANKER_MODEL` | MiniLM-L6 | cross-encoder: a fastembed model, a Hugging Face repository with an ONNX export, or a local directory |
 | `INSPIRE_MCP_CACHE_TTL` | `300` | seconds INSPIRE answers stay cached in memory |
-| `INSPIRE_MCP_MIN_INTERVAL` | `0` | extra seconds between requests to INSPIRE (its limit of 15 requests per 5 s is always kept) |
+| `INSPIRE_MCP_INSPIRE_REQUESTS` | `14` | requests to INSPIRE per 5 s from this process; INSPIRE allows 15 per IP address, so split them among replicas that share one (the Kubernetes manifest runs 2 x 7) |
+| `INSPIRE_MCP_MIN_INTERVAL` | `0` | extra seconds between requests to INSPIRE |
 | `INSPIRE_MCP_CACHE` | `~/.cache/inspire-mcp` | embedding cache |
 | `INSPIRE_MCP_LOG_FORMAT`, `INSPIRE_MCP_LOG_LEVEL` | `text`, `INFO` | `json` for log aggregation |
 
