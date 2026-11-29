@@ -24,7 +24,7 @@ from starlette.responses import JSONResponse, PlainTextResponse, Response
 
 from . import __version__, cli
 from .cli import COMMANDS
-from .client import CitationStyle, InspireClient, InspireError, Paper
+from .client import MAX_REQUESTS, CitationStyle, InspireClient, InspireError, Paper
 from .community import (
     Record,
     parse_conference,
@@ -589,12 +589,20 @@ def _env(name: str, default: str) -> str:
     return os.environ.get(f"INSPIRE_MCP_{name}", default)
 
 
+def _positive_int(value: str) -> int:
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError(f"expected a positive integer, got {value}")
+    return number
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """Every option can also be set with an INSPIRE_MCP_<NAME> environment variable."""
     parser = argparse.ArgumentParser(
         description="INSPIRE-HEP MCP server",
         epilog="Environment: INSPIRE_MCP_TRANSPORT, _HOST, _PORT (or PORT), _RERANKER, _RERANKER_MODEL, "
-        "_DENSE_INDEX, _CACHE_TTL, _MIN_INTERVAL, _ALLOWED_HOSTS, _RATE_LIMIT, _TRUST_PROXY, _LOG_FORMAT, _LOG_LEVEL, "
+        "_DENSE_INDEX, _CACHE_TTL, _MIN_INTERVAL, _INSPIRE_REQUESTS, _ALLOWED_HOSTS, _RATE_LIMIT, _TRUST_PROXY, "
+        "_LOG_FORMAT, _LOG_LEVEL, "
         "_CACHE (embedding cache directory).",
     )
     parser.add_argument("--transport", choices=["stdio", "streamable-http"], default=_env("TRANSPORT", "stdio"))
@@ -629,7 +637,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--min-interval",
         type=float,
         default=float(_env("MIN_INTERVAL", "0")),
-        help="extra minimum seconds between requests to INSPIRE; its limit of 15 requests per 5 s is always kept",
+        help="extra minimum seconds between requests to INSPIRE, on top of --inspire-requests",
+    )
+    parser.add_argument(
+        "--inspire-requests",
+        type=_positive_int,
+        default=_positive_int(_env("INSPIRE_REQUESTS", str(MAX_REQUESTS))),
+        help=f"requests to INSPIRE this process starts per 5 s (default {MAX_REQUESTS}). INSPIRE allows 15 per 5 s "
+        "per IP address: with several replicas behind one egress address, give each its share, e.g. 7 for two",
     )
     parser.add_argument(
         "--allowed-hosts",
@@ -669,7 +684,7 @@ def main(argv: list[str] | None = None) -> None:
     )
     logging.basicConfig(level=args.log_level.upper(), handlers=[handler], force=True)
     logging.getLogger("httpx").setLevel(logging.WARNING)
-    client = InspireClient(min_interval=args.min_interval, cache_ttl=args.cache_ttl)
+    client = InspireClient(min_interval=args.min_interval, cache_ttl=args.cache_ttl, max_requests=args.inspire_requests)
     server = build_server(
         client,
         reranker_kind=args.reranker,

@@ -188,6 +188,18 @@ def test_options_read_environment(monkeypatch):
     assert parse_args(["--port", "7000"]).port == 7000  # flags win over environment
 
 
+def test_inspire_budget_per_replica(monkeypatch):
+    import pytest
+
+    from inspire_mcp.server import parse_args
+
+    assert parse_args([]).inspire_requests == 14
+    monkeypatch.setenv("INSPIRE_MCP_INSPIRE_REQUESTS", "7")
+    assert parse_args([]).inspire_requests == 7
+    with pytest.raises(SystemExit):  # 0 would switch the client's limit off
+        parse_args(["--inspire-requests", "0"])
+
+
 def test_json_log_format():
     import json
     import logging

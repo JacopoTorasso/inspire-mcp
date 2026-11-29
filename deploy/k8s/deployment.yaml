@@ -4,7 +4,12 @@ metadata:
   name: inspire-mcp
   labels: {app: inspire-mcp}
 spec:
+  # INSPIRE allows 15 requests per 5 s per IP address, and the replicas usually leave through one NAT
+  # address: INSPIRE_MCP_INSPIRE_REQUESTS below gives each replica its share (2 x 7). Change both together.
   replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxSurge: 0, maxUnavailable: 1}   # no third pod during a rollout, so the shares still add up
   selector:
     matchLabels: {app: inspire-mcp}
   template:
@@ -29,6 +34,7 @@ spec:
             - {name: INSPIRE_MCP_LOG_FORMAT, value: json}
             - {name: INSPIRE_MCP_ALLOWED_HOSTS, value: inspire-mcp.example.org}   # your public host name
             - {name: INSPIRE_MCP_TRUST_PROXY, value: "true"}                     # behind the ingress
+            - {name: INSPIRE_MCP_INSPIRE_REQUESTS, value: "7"}                   # per replica, 14 per 5 s in all
             # with the optional semantic index (dense-index.yaml); then limits.memory: 3Gi
             # - {name: INSPIRE_MCP_DENSE_INDEX, value: /index}
           resources:
