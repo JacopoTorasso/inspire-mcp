@@ -19,15 +19,26 @@ from .conftest import ATLAS_HIGGS, MATHML_TITLE, WITTEN, hits
         ("hep-th/9711200", "arxiv:hep-th/9711200"),
         ("10.1016/j.physletb.2012.08.020", 'doi:"10.1016/j.physletb.2012.08.020"'),
         ("doi:10.1103/PhysRevLett.116.061102", 'doi:"10.1103/PhysRevLett.116.061102"'),
+        # links, as users and agents paste them
+        ("https://inspirehep.net/literature/1124337", "recid:1124337"),
+        ("inspirehep.net/api/literature/1124337/?ui-citation-summary=true", "recid:1124337"),
+        ("https://arxiv.org/abs/1207.7214v2", "arxiv:1207.7214"),
+        ("http://export.arxiv.org/pdf/1207.7214.pdf", "arxiv:1207.7214"),
+        ("https://arxiv.org/abs/hep-th/9711200#", "arxiv:hep-th/9711200"),
+        ("https://doi.org/10.1103/PhysRevLett.116.061102", 'doi:"10.1103/PhysRevLett.116.061102"'),
+        ("https://dx.doi.org/10.1007%2FJHEP01%282016%29001", 'doi:"10.1007/JHEP01(2016)001"'),
     ],
 )
 def test_identifier_query(ident, query):
     assert identifier_query(ident) == query
 
 
-def test_identifier_query_rejects_free_text():
+@pytest.mark.parametrize(
+    "ident", ["higgs boson", "https://inspirehep.net/authors/983328", "https://example.org/literature/1124337"]
+)
+def test_identifier_query_rejects_free_text_and_other_links(ident):
     with pytest.raises(InspireError):
-        identifier_query("higgs boson")
+        identifier_query(ident)
 
 
 def test_parse_paper_prefers_arxiv_abstract_and_truncates_authors():
