@@ -54,6 +54,23 @@ async def test_get_paper_by_arxiv_id():
 
 
 @respx.mock
+async def test_get_paper_fetches_record_and_fulltext_in_one_request():
+    files = [
+        {"url": "https://inspirehep.net/files/a.pdf", "description": "Fulltext", "source": "SCOAP3"},
+        {"url": "https://inspirehep.net/files/b.pdf", "hidden": True},
+    ]
+    record = {**ATLAS_HIGGS, "documents": files}
+    route = respx.get(f"{BASE_URL}/literature").mock(return_value=httpx.Response(200, json=hits(record)))
+    async with Client(server()) as client:
+        result = await client.call_tool("get_paper", {"identifier": "1207.7214"})
+    assert route.call_count == 1  # each request takes a slot of INSPIRE's 15 per 5 s
+    assert "documents" in route.calls[0].request.url.params["fields"].split(",")
+    assert result.structured_content["fulltext"] == [
+        {"url": "https://inspirehep.net/files/a.pdf", "description": "Fulltext", "source": "SCOAP3"}
+    ]
+
+
+@respx.mock
 async def test_get_paper_not_found_and_invalid_identifier():
     respx.get(f"{BASE_URL}/literature").mock(return_value=httpx.Response(200, json=hits()))
     async with Client(server()) as client:

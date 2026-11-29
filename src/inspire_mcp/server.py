@@ -254,10 +254,11 @@ def build_server(
     async def get_paper(identifier: str) -> dict[str, Any]:
         """Full record of one paper by INSPIRE record id, arXiv id (1207.7214, hep-th/9711200) or DOI:
         abstract, authors, journal, keywords, citations, arXiv PDF and open-access full texts."""
-        paper = await inspire.get_paper(identifier)
-        if paper is None:
+        found = await inspire.get_paper_with_fulltext(identifier)
+        if found is None:
             raise ToolError(f"No INSPIRE record found for {identifier!r}")
-        return {**paper.to_dict(), "fulltext": await inspire.documents(str(paper.recid))}
+        paper, files = found
+        return {**paper.to_dict(), "fulltext": files}
 
     @server.tool(annotations=READ_ONLY)
     @_instrumented(metrics)

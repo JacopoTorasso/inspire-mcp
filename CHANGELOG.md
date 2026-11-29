@@ -7,6 +7,8 @@ All notable changes. Versions follow [semantic versioning](https://semver.org).
 * `semantic_search` fails when INSPIRE fails. A query the API rejects (HTTP 400) still counts as no hits,
   and one rejected relaxed query is retried with every word quoted. A timeout or any other HTTP error,
   after the client's own retries, is a tool error, so an outage is not an empty list of papers.
+* `get_paper` (and `inspire-mcp paper`) asks for the record and its full-text files in one request
+  instead of two: one slot of INSPIRE's rate limit and one round trip less.
 
 ## 0.6.0
 

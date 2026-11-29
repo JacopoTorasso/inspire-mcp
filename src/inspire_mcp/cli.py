@@ -71,11 +71,11 @@ async def _search(question: str, size: int, as_json: bool) -> int:
 
 async def _paper(identifier: str, as_json: bool) -> int:
     async with InspireClient() as client:
-        paper = await client.get_paper(identifier)
-        if paper is None:
+        found = await client.get_paper_with_fulltext(identifier)
+        if found is None:
             print(f"No INSPIRE record for {identifier!r}")
             return 1
-        files = await client.documents(str(paper.recid))
+        paper, files = found
     if as_json:
         print(json.dumps({**paper.to_dict(), "fulltext": files}, indent=2, ensure_ascii=False))
         return 0
