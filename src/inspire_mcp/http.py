@@ -27,6 +27,9 @@ ASGIApp = Callable[[Scope, Receive, Send], Awaitable[None]]
 class RateLimitMiddleware:
     """Token bucket per client: `per_minute` requests on average, bursts up to the same number."""
 
+    # An empty bucket refills in capacity / rate = 60 s: a client idle that long is as good as a new one.
+    REFILL = 60.0
+
     def __init__(self, app: ASGIApp, per_minute: int, paths: tuple[str, ...] = ("/mcp",), trust_proxy: bool = False):
         self.app = app
         self.rate = per_minute / 60.0
@@ -35,6 +38,7 @@ class RateLimitMiddleware:
         self.trust_proxy = trust_proxy
         self._buckets: dict[str, tuple[float, float]] = {}
         self._lock = threading.Lock()
+        self._pruned = time.monotonic()
 
     def _client(self, scope: Scope) -> str:
         if self.trust_proxy:
@@ -48,14 +52,17 @@ class RateLimitMiddleware:
         """Consume a token; return 0 if allowed, else the seconds until one is available."""
         now = time.monotonic()
         with self._lock:
+            if now - self._pruned >= self.REFILL:
+                # Forget clients whose bucket is full again, once a minute: the map then holds only the
+                # clients of the last two minutes, however many pass by staying under the limit.
+                self._buckets = {k: v for k, v in self._buckets.items() if now - v[1] < self.REFILL}
+                self._pruned = now
             tokens, last = self._buckets.get(key, (self.capacity, now))
             tokens = min(self.capacity, tokens + (now - last) * self.rate)
             if tokens >= 1:
                 self._buckets[key] = (tokens - 1, now)
                 return 0.0
             self._buckets[key] = (tokens, now)
-            if len(self._buckets) > 10_000:  # forget idle clients
-                self._buckets = {k: v for k, v in self._buckets.items() if now - v[1] < 600}
             return (1 - tokens) / self.rate
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:

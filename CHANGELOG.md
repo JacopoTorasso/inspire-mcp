@@ -24,6 +24,9 @@ All notable changes. Versions follow [semantic versioning](https://semver.org).
 * Tools that take a paper identifier also accept a link to it: `inspirehep.net/literature/<recid>`,
   `arxiv.org/abs/<id>` or `/pdf/<id>`, `doi.org/<doi>`. They were rejected, and an agent spent a call
   to strip them.
+* The HTTP rate limit forgets, once a minute, the clients whose bucket has refilled. It used to prune
+  only when refusing a request with more than 10,000 clients known, so clients that stayed under the
+  limit made the map grow without bound.
 
 ## 0.6.0
 

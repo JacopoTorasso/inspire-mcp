@@ -35,6 +35,21 @@ def test_rate_limit_keys_on_forwarded_client_only_behind_proxy():
     assert RateLimitMiddleware(None, 60)._client(scope) == "10.0.0.1"  # type: ignore[arg-type]
 
 
+def test_rate_limit_forgets_clients_that_stayed_under_the_limit(monkeypatch):
+    import inspire_mcp.http as http_module
+
+    now = [1000.0]
+    monkeypatch.setattr(http_module.time, "monotonic", lambda: now[0])
+    mw = RateLimitMiddleware(None, 60)  # type: ignore[arg-type]
+    for i in range(500):  # many clients, none of them ever refused
+        assert mw._take(f"client-{i}") == 0.0
+    now[0] += 30
+    assert mw._take("recent") == 0.0
+    now[0] += 31  # the first ones are idle for 61 s, "recent" for 31 s
+    assert mw._take("new") == 0.0
+    assert set(mw._buckets) == {"recent", "new"}
+
+
 def test_allowed_hosts_reject_unknown_host_header():
     def app():
         return build_http_app(server(), host="0.0.0.0", allowed_hosts=["mcp.example.org"])
