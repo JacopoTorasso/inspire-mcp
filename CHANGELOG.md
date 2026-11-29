@@ -27,6 +27,10 @@ All notable changes. Versions follow [semantic versioning](https://semver.org).
 * The HTTP rate limit forgets, once a minute, the clients whose bucket has refilled. It used to prune
   only when refusing a request with more than 10,000 clients known, so clients that stayed under the
   limit made the map grow without bound.
+* Dense index: the vectors load a block at a time, so loading peaks at 1.32 GB instead of about 1.9 GB
+  for the 836k-record index (same arrays, same time), and a reload, which keeps the old index serving
+  meanwhile, at about 2.6 GB instead of 3.2, within the 3Gi of the Kubernetes manifest. Concurrent
+  searches query the index one at a time, waiting on the event loop like the rerankers.
 
 ## 0.6.0
 

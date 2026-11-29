@@ -29,10 +29,10 @@ import sqlite3
 import threading
 import weakref
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeVar
 
 from .client import InspireClient, InspireError, Paper
 
@@ -40,6 +40,7 @@ if TYPE_CHECKING:
     from .dense import DenseIndex
 
 log = logging.getLogger("inspire_mcp")
+T = TypeVar("T")
 
 STOPWORDS = frozenset(
     """a about after all also an and any are as at be been by can could did do does for from
@@ -329,7 +330,7 @@ async def candidates(
             raise
 
     relaxed = relaxed_query(question)
-    nearest = asyncio.create_task(asyncio.to_thread(dense.search, question, pool)) if dense else None
+    nearest = asyncio.create_task(_one_at_a_time(dense, dense.search, question, pool)) if dense else None
     try:
         # Independent queries: run them together, the client keeps to INSPIRE's rate limit.
         (strict_total, strict), loose = await asyncio.gather(strict_search(), _search(client, relaxed, pool))
@@ -374,22 +375,24 @@ async def _records(client: InspireClient, recids: list[int], known: dict[int, Pa
 _GATES: weakref.WeakKeyDictionary[Any, tuple[asyncio.AbstractEventLoop, asyncio.Lock]] = weakref.WeakKeyDictionary()
 
 
-async def _scores(reranker: Reranker, query: str, docs: Sequence[Paper]) -> list[float]:
-    """Scores from a worker thread, one inference per reranker at a time.
+async def _one_at_a_time(model: Any, call: Callable[..., T], *args: Any) -> T:
+    """`call(*args)` in a worker thread, one at a time per model (a reranker or the dense index).
 
-    Models are CPU-bound and synchronous, so they run off the event loop. The models' own locks would
-    serialise concurrent calls too, but inside the threads: each waiting search would hold a thread of the
-    loop's small default pool (CPUs + 4), and other work sent to threads (the dense index, loading a
-    model) would queue behind them. Waiting here costs a coroutine, not a thread.
+    Models are CPU-bound and synchronous, so they run off the event loop, and two inferences at once would
+    only compete for the same cores. The rerankers' own locks serialise calls too, but inside the threads:
+    each waiting search would hold a thread of the loop's small default pool (CPUs + 4), and other work
+    sent to threads would queue behind them. Waiting here costs a coroutine, not a thread.
     """
-    if not docs:
-        return []
     loop = asyncio.get_running_loop()
-    entry = _GATES.get(reranker)
+    entry = _GATES.get(model)
     if entry is None or entry[0] is not loop:  # an asyncio.Lock belongs to one event loop
-        entry = _GATES[reranker] = (loop, asyncio.Lock())
+        entry = _GATES[model] = (loop, asyncio.Lock())
     async with entry[1]:
-        return await asyncio.to_thread(reranker.scores, query, docs)
+        return await asyncio.to_thread(call, *args)
+
+
+async def _scores(reranker: Reranker, query: str, docs: Sequence[Paper]) -> list[float]:
+    return await _one_at_a_time(reranker, reranker.scores, query, docs) if docs else []
 
 
 @dataclass
