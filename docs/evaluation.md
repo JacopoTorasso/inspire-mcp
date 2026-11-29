@@ -37,7 +37,8 @@ Share of questions whose paper is among the 50 candidates:
 | influential (half from 250+ citations) | **0.75** | 0.83 |
 
 Median reranking time for 50 new candidates on a laptop CPU: 2.6 to 2.8 s for the cross-encoder,
-3.3 s for embeddings (46 ms when their vectors are already cached).
+3.3 s for embeddings (46 ms when their vectors are already cached). These times were measured before
+the BM25 prefilter, which halves the cross-encoder's share (see *BM25 prefilter* below).
 
 ## Agentic baseline: does a capable LLM need semantic_search?
 
