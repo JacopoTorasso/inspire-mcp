@@ -14,6 +14,7 @@ from collections import OrderedDict, deque
 from dataclasses import asdict, dataclass, field
 from importlib.metadata import PackageNotFoundError, version
 from typing import Any, Literal
+from urllib.parse import unquote
 
 import httpx
 
@@ -236,9 +237,28 @@ def parse_author(metadata: dict[str, Any]) -> Author:
     )
 
 
+INSPIRE_URL = re.compile(r"^(?:https?://)?(?:www\.)?inspirehep\.net/(?:api/)?literature/(\d+)/?$", re.IGNORECASE)
+ARXIV_URL = re.compile(r"^(?:https?://)?(?:www\.|export\.)?arxiv\.org/(?:abs|pdf)/(.+?)(?:\.pdf)?/?$", re.IGNORECASE)
+DOI_URL = re.compile(r"^(?:https?://)?(?:dx\.)?doi\.org/(10\..+)$", re.IGNORECASE)
+LINK = re.compile(r"^(?:https?://)?(?:[\w-]+\.)*(?:inspirehep\.net|arxiv\.org|doi\.org)/", re.IGNORECASE)
+
+
+def _from_url(ident: str) -> str:
+    """The identifier inside an INSPIRE, arXiv or doi.org link, which users and agents often paste whole."""
+    if not LINK.match(ident):
+        return ident
+    bare = re.split(r"[?#]", ident, maxsplit=1)[0]  # a link's query and fragment; a bare DOI is never cut
+    for pattern in (INSPIRE_URL, ARXIV_URL):
+        if m := pattern.match(bare):
+            return m.group(1)
+    if m := DOI_URL.match(bare):
+        return unquote(m.group(1))
+    return ident
+
+
 def identifier_query(identifier: str) -> str:
-    """Translate a recid, arXiv id or DOI into an INSPIRE search query."""
-    ident = identifier.strip()
+    """Translate a recid, arXiv id or DOI, or a link to one, into an INSPIRE search query."""
+    ident = _from_url(identifier.strip())
     if ident.isdigit():
         return f"recid:{ident}"
     if ident.lower().startswith("doi:"):
@@ -249,7 +269,9 @@ def identifier_query(identifier: str) -> str:
         ident = re.sub(r"^arxiv:", "", ident, flags=re.IGNORECASE)
         bare = re.sub(r"v\d+$", "", ident)
         return f"arxiv:{bare}"
-    raise InspireError(f"Unrecognised identifier {identifier!r}: expected an INSPIRE recid, arXiv id or DOI")
+    raise InspireError(
+        f"Unrecognised identifier {identifier!r}: expected an INSPIRE recid, arXiv id or DOI, or a link to one"
+    )
 
 
 class InspireClient:

@@ -21,6 +21,9 @@ All notable changes. Versions follow [semantic versioning](https://semver.org).
   process. INSPIRE's limit is per IP address, and the two replicas of the Kubernetes manifest usually
   share one, so they could send 28 per 5 s and meet 429s exactly when busy: the manifest now gives each
   7, and a rollout no longer starts a third pod (`maxSurge: 0`).
+* Tools that take a paper identifier also accept a link to it: `inspirehep.net/literature/<recid>`,
+  `arxiv.org/abs/<id>` or `/pdf/<id>`, `doi.org/<doi>`. They were rejected, and an agent spent a call
+  to strip them.
 
 ## 0.6.0
 
