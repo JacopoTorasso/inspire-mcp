@@ -8,12 +8,16 @@
 
 **Ask your AI assistant about high energy physics literature, in plain language.**
 
-inspire-mcp connects assistants such as Claude to [INSPIRE-HEP](https://inspirehep.net), the database
-of high energy physics papers, authors, conferences and jobs. Describe the paper you are looking for
-in your own words. On 40 random papers set aside before any measurement, Claude with the server puts
-the right one first 85% of the time, against 62% when it searches INSPIRE by itself, and needs under a
-third of the searches. Without an assistant the server gets 60%, against 40% for INSPIRE's own ranking
-of the question's keywords ([how this is measured](docs/evaluation.md)).
+inspire-mcp gives assistants such as Claude access to [INSPIRE-HEP](https://inspirehep.net), the database
+of high energy physics papers, authors, conferences and jobs. It is an MCP server: the
+[Model Context Protocol](https://modelcontextprotocol.io) is the standard way to give an AI assistant
+new tools. Describe the paper you are looking for in your own words. No API key or account is needed:
+INSPIRE is public.
+
+On our benchmark, 40 random papers set aside before any measurement, Claude with the server puts the
+right paper first 85% of the time, against 62% when it searches INSPIRE by itself. Those questions were
+written from the papers' abstracts; questions taken from how other papers cite them are much harder for
+every approach ([details below](#how-good-is-the-search)).
 
 ## What you can ask
 
@@ -51,12 +55,19 @@ $ uvx --from "inspire-mcp[semantic]" inspire-mcp search "neural networks to spee
  3. On the use of neural networks for energy reconstruction in high-granularity calorimeters
      Akchurin, N. 2021  ·  38 citations  ·  https://inspirehep.net/literature/1889423
  ...
-ranked by cross-encoder:ms-marco-MiniLM-L-6-v2 from 50 INSPIRE candidates in 2.7s
+ranked by cross-encoder:ms-marco-MiniLM-L-6-v2 from 50 INSPIRE candidates
 ```
 
 The first run downloads the package and a small ranking model (about 100 MB); later runs start in
-seconds. Other commands: `inspire-mcp paper 1705.02355` shows one paper, `inspire-mcp doctor` checks
-your setup.
+seconds. Other commands: `paper 1705.02355` shows one paper, `doctor` checks your setup, `config`
+prints the configuration for AI clients. Run them the same way, or install the command once to type
+just `inspire-mcp`:
+
+```bash
+uvx --from "inspire-mcp[semantic]" inspire-mcp doctor   # without installing
+uv tool install "inspire-mcp[semantic]"                 # once; then:
+inspire-mcp doctor
+```
 
 ## Use it with your AI assistant
 
@@ -81,8 +92,8 @@ claude mcp add inspire -- uvx --from "inspire-mcp[semantic]" inspire-mcp
 }
 ```
 
-**Cursor, VS Code, and other MCP clients** use the same `command` and `args`. Run
-`inspire-mcp config` to print the snippets.
+**Cursor, VS Code, and other MCP clients** use the same `command` and `args`.
+`uvx --from "inspire-mcp[semantic]" inspire-mcp config` prints these snippets.
 
 ## Tools
 
@@ -107,7 +118,7 @@ The assistant picks the right tool by itself; this is what it has available.
 | | `search_jobs` | open positions: postdocs, faculty, PhD, staff |
 | | `search_institutions` | research institutions, location and output |
 | | `search_experiments` | experiments: accelerator, dates, number of papers |
-| | `ping` | checks the server is up |
+| **Server** | `ping` | checks the server is up |
 
 Lists are paginated and can return compact results to save the assistant's context. Also included:
 a resource, `inspire://literature/{recid}`, and a prompt, `literature_review`, that writes a short cited
@@ -134,9 +145,15 @@ needs 1.3 to 1.5 searches per question instead of 5 to 6, and the small Claude H
 server does better than Claude Sonnet 5.5 without it. On the held-out set the server alone (60%) is
 level with Claude Sonnet 5.5 searching by itself (62%): the large gain comes from using them together.
 
-The questions were written from the papers' abstracts, which is also the text the server's reranker
-reads, so these figures are likely an upper bound for questions written from memory
-([limits](docs/evaluation.md#limits)).
+**These figures flatter the server.** The questions were written from the papers' abstracts, which is
+also the text the server's reranker reads ([limits](docs/evaluation.md#limits)). A harder benchmark takes
+each question from a sentence in which another paper cites the target, closer to how a physicist
+describes a paper from memory. There, every approach does much worse. The measure is MRR@10: 1 if the
+right paper always comes first, 0.5 if always second, 0 if never in the top 10. On 86 such questions
+frozen in advance, one semantic search scores 0.18, against 0.66 on the held-out set above. On 62 more,
+Claude Haiku 5.5 with the server scores 0.29. Most of the gap is candidate recall: for more than half of
+these questions, INSPIRE's keyword search does not return the paper among the 50 candidates at all
+([citation-context questions](docs/evaluation.md#citation-context-questions-how-a-physicist-describes-a-paper-from-memory)).
 
 A second benchmark of 60 famous papers, the significance tests and the design choices that were
 tried and rejected are in [docs/evaluation.md](docs/evaluation.md).
@@ -152,8 +169,9 @@ flowchart LR
     R --> A[best matches, with links<br/>and how they were found]
 ```
 
-Nothing is copied or indexed: every search runs against the live INSPIRE database, and only the
-ranking happens locally, on CPU. For questions about foundational work the assistant can ask for
+By default nothing is copied or indexed: every search runs against the live INSPIRE database, and only
+the ranking happens locally, on CPU. (A service can add an optional local index; see *Run it as a
+service* below.) For questions about foundational work the assistant can ask for
 highly cited candidates (`prefer_influential`), which helps find famous papers buried under their
 follow-ups.
 
@@ -215,7 +233,7 @@ The HTTP endpoint has no authentication; see [SECURITY.md](SECURITY.md).
 * **`uvx: command not found`**: install uv (above) and open a new terminal.
 * **The first search is slow**: the ranking model is downloaded once (about 100 MB).
 * **The assistant does not see the tools**: restart the client after editing its configuration, then
-  run `inspire-mcp doctor` in a terminal.
+  run `uvx --from "inspire-mcp[semantic]" inspire-mcp doctor` in a terminal.
 * **Behind a corporate proxy**: set `HTTPS_PROXY`; the server needs to reach `https://inspirehep.net`.
 * **Lighter install**: `uvx inspire-mcp` (without `[semantic]`) skips the models and ranks with BM25,
   which is noticeably less accurate.
@@ -226,8 +244,8 @@ The HTTP endpoint has no authentication; see [SECURITY.md](SECURITY.md).
 
 ```bash
 uv sync --extra semantic
-uv run pytest                                  # 68 tests, offline, about 90% coverage
-uv run ruff check . && uv run mypy
+uv run pytest                                  # offline, about 90% coverage
+uv run ruff check . && uv run ruff format --check . && uv run mypy
 uv run --extra eval python eval/run_eval.py    # benchmark against live INSPIRE
 ```
 
