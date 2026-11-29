@@ -19,6 +19,7 @@ and their vectors are cached on disk by record id.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import math
 import os
@@ -274,14 +275,22 @@ def interleave(*lists: Sequence[Paper]) -> list[Paper]:
     return list(merged.values())
 
 
-async def _search_or_empty(client: InspireClient, query: str, size: int) -> list[Paper]:
+async def _search(client: InspireClient, query: str, size: int) -> list[Paper]:
+    """Hits for a query this module built. Nothing is requested when the query or the size is empty.
+
+    HTTP 400 means INSPIRE rejected the syntax and counts as no hits, so the caller can retry with a
+    quoted query. Any other failure propagates: the client has already retried timeouts and 429s, and an
+    empty list must mean INSPIRE returned nothing.
+    """
     if not query or size <= 0:
         return []
     try:
         _, papers = await client.search_literature(query, size=size)
-        return papers
-    except InspireError:
+    except InspireError as exc:
+        if exc.status != 400:
+            raise
         return []
+    return papers
 
 
 async def candidates(
@@ -302,36 +311,50 @@ async def candidates(
     foundational work that relevance ranking alone tends to bury. With a `dense` index (a service option,
     see dense.py), half of the pool comes from the records nearest to the question by meaning, interleaved
     with INSPIRE's; their metadata is fetched live in one more request.
+
+    A query INSPIRE rejects (HTTP 400) counts as no hits: the raw question is often not valid syntax, and
+    one rejected relaxed query is retried with every word quoted. Any other failure is raised.
     """
 
     async def strict_search() -> tuple[int, list[Paper]]:
         try:
             return await client.search_literature(question, size=min(pool, 25))
-        except InspireError:  # the raw question is not valid INSPIRE syntax, e.g. unbalanced quotes
-            return 0, []
+        except InspireError as exc:
+            if exc.status == 400:  # the raw question is not valid INSPIRE syntax, e.g. unbalanced quotes
+                return 0, []
+            raise
 
     relaxed = relaxed_query(question)
     nearest = asyncio.create_task(asyncio.to_thread(dense.search, question, pool)) if dense else None
-    # Independent queries: run them together, the client keeps to INSPIRE's rate limit.
-    (strict_total, strict), loose = await asyncio.gather(strict_search(), _search_or_empty(client, relaxed, pool))
-    if relaxed and not loose:
-        relaxed = relaxed_query(question, quote_all=True)
-        loose = await _search_or_empty(client, relaxed, pool)
-    if strategy == "multi":
-        phrases = " or ".join(f'"{p}"' for p in phrase_terms(question))
-        titles = " or ".join(f"t {_quote(t)}" for t in content_terms(question))
-        loose = interleave(
-            loose, await _search_or_empty(client, phrases, pool // 2), await _search_or_empty(client, titles, pool // 2)
-        )
-    cited = await _search_or_empty(client, f"({relaxed}) and topcite {min_citations}+", influential) if relaxed else []
-    head = pool - len(cited)
-    merged: dict[int, Paper] = {}
-    for p in [*strict, *loose[:head], *cited, *loose[head:]]:
-        merged.setdefault(p.recid, p)
-    found = list(merged.values())
-    if nearest is not None:
-        found = interleave(found[: pool // 2], await _records(client, await nearest, merged))
-    return found[:pool], relaxed, strict_total
+    try:
+        # Independent queries: run them together, the client keeps to INSPIRE's rate limit.
+        (strict_total, strict), loose = await asyncio.gather(strict_search(), _search(client, relaxed, pool))
+        if relaxed and not loose:
+            relaxed = relaxed_query(question, quote_all=True)
+            loose = await _search(client, relaxed, pool)
+        if strategy == "multi":
+            phrases = " or ".join(f'"{p}"' for p in phrase_terms(question))
+            titles = " or ".join(f"t {_quote(t)}" for t in content_terms(question))
+            loose = interleave(
+                loose, await _search(client, phrases, pool // 2), await _search(client, titles, pool // 2)
+            )
+        cited = await _search(client, f"({relaxed}) and topcite {min_citations}+", influential) if relaxed else []
+        head = pool - len(cited)
+        merged: dict[int, Paper] = {}
+        for p in [*strict, *loose[:head], *cited, *loose[head:]]:
+            merged.setdefault(p.recid, p)
+        found = list(merged.values())
+        if nearest is not None:
+            found = interleave(found[: pool // 2], await _records(client, await nearest, merged))
+        return found[:pool], relaxed, strict_total
+    finally:
+        # An outage raises before the dense search is awaited; consume the task so it is not left pending.
+        if nearest is not None and not nearest.done():
+            nearest.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await nearest
+        elif nearest is not None:
+            nearest.exception()
 
 
 async def _records(client: InspireClient, recids: list[int], known: dict[int, Paper]) -> list[Paper]:
@@ -340,7 +363,7 @@ async def _records(client: InspireClient, recids: list[int], known: dict[int, Pa
     fetched: dict[int, Paper] = {}
     if missing:
         query = " or ".join(f"recid:{r}" for r in missing)
-        fetched = {p.recid: p for p in await _search_or_empty(client, query, len(missing))}
+        fetched = {p.recid: p for p in await _search(client, query, len(missing))}
     return [p for r in recids if (p := known.get(r) or fetched.get(r))]
 
 

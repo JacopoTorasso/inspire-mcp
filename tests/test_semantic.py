@@ -2,7 +2,7 @@ import httpx
 import pytest
 import respx
 
-from inspire_mcp.client import BASE_URL, InspireClient, Paper
+from inspire_mcp.client import BASE_URL, InspireClient, InspireError, Paper
 from inspire_mcp.semantic import (
     BM25Reranker,
     candidates,
@@ -42,6 +42,22 @@ async def test_candidates_survive_invalid_syntax():
         docs, relaxed, strict_total = await candidates(client, "weird query", pool=10)
     assert strict_total == 0 and [d.recid for d in docs] == [1124337]
     assert relaxed == '"weird" or "query"' and route.call_count == 3
+
+
+@respx.mock
+async def test_upstream_failure_is_not_an_empty_pool():
+    def respond(request: httpx.Request) -> httpx.Response:
+        # The relaxed query is the one semantic search depends on; the raw question may be invalid syntax.
+        if " or " in request.url.params["q"]:
+            return httpx.Response(500)
+        return httpx.Response(200, json=hits(ATLAS_HIGGS))
+
+    route = respx.get(f"{BASE_URL}/literature").mock(side_effect=respond)
+    async with InspireClient(min_interval=0) as client:
+        with pytest.raises(InspireError, match="HTTP 500") as raised:
+            await candidates(client, "higgs boson discovery", pool=10)
+    assert raised.value.status == 500
+    assert route.call_count == 2  # strict and relaxed, in parallel; no quoted retry after an outage
 
 
 def test_relaxed_query_joins_with_or():

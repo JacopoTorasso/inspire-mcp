@@ -57,7 +57,11 @@ ARXIV_OLD = re.compile(r"^(arxiv:)?[a-z\-]+(\.[A-Z]{2})?/\d{7}(v\d+)?$", re.IGNO
 
 
 class InspireError(RuntimeError):
-    pass
+    """INSPIRE could not answer. `status` is the HTTP code when the API responded, and None when it did not."""
+
+    def __init__(self, message: str, *, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 @dataclass
@@ -303,7 +307,7 @@ class InspireClient:
                 await asyncio.sleep(_retry_after(resp, attempt))
                 continue
             if resp.status_code >= 400:
-                raise InspireError(f"INSPIRE API returned HTTP {resp.status_code} for {path}")
+                raise InspireError(f"INSPIRE API returned HTTP {resp.status_code} for {path}", status=resp.status_code)
             value = resp.text if as_text else resp.json()
             self._cache[key] = (time.monotonic(), value)
             if len(self._cache) > self._cache_size:

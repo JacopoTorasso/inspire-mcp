@@ -88,6 +88,19 @@ async def test_api_failure_becomes_tool_error():
 
 
 @respx.mock
+async def test_semantic_search_reports_an_upstream_failure():
+    def respond(request: httpx.Request) -> httpx.Response:
+        if " or " in request.url.params["q"]:
+            return httpx.Response(500)
+        return httpx.Response(200, json=hits(ATLAS_HIGGS))
+
+    respx.get(f"{BASE_URL}/literature").mock(side_effect=respond)
+    async with Client(server()) as client:
+        result = await client.call_tool("semantic_search", {"question": "higgs boson discovery"})
+    assert result.is_error and "HTTP 500" in result.content[0].text
+
+
+@respx.mock
 async def test_semantic_search_tool_reports_retrieval_details():
     respx.get(f"{BASE_URL}/literature").mock(return_value=httpx.Response(200, json=hits(ATLAS_HIGGS)))
     async with Client(server()) as client:
