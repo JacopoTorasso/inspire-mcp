@@ -206,19 +206,53 @@ async def build(
     return len(recids)
 
 
+LOAD_ROWS = 1 << 14  # vectors converted at a time: a 12.5 MB block of float16 at 384 dimensions
+
+
+def load_arrays(npz: Path, rows: int = LOAD_ROWS) -> tuple[Any, Any]:
+    """Record ids and float32 vectors of an index.npz.
+
+    The float16 matrix is read and converted a block of rows at a time, so loading holds the float32 matrix
+    and one block instead of also the whole float16 one: 1.09 instead of 1.51 times the float32 matrix
+    (tracemalloc, same load time), 1.3 instead of 1.9 GB at 836k records. A reload keeps the old index
+    serving until the new one is ready: its peak drops from about 3.2 GB, at the 3Gi the Kubernetes
+    manifest gives a server with the index, to about 2.6 GB.
+    """
+    import zipfile
+
+    import numpy as np
+
+    read_header = {(1, 0): np.lib.format.read_array_header_1_0, (2, 0): np.lib.format.read_array_header_2_0}
+    with zipfile.ZipFile(npz) as archive:
+        with archive.open("recids.npy") as f:
+            recids = np.lib.format.read_array(f)
+        with archive.open("vectors.npy") as f:
+            version = np.lib.format.read_magic(f)
+            shape, fortran, dtype = read_header[version](f) if version in read_header else ((), True, np.float16)
+            if fortran or len(shape) != 2:  # not as save() writes it: read it whole
+                with np.load(npz) as arrays:
+                    return recids, arrays["vectors"].astype(np.float32)
+            dtype = np.dtype(dtype)
+            vectors = np.empty(shape, dtype=np.float32)
+            row_bytes = shape[1] * dtype.itemsize
+            for start in range(0, shape[0], rows):
+                n = min(rows, shape[0] - start)
+                block = f.read(n * row_bytes)
+                if len(block) != n * row_bytes:
+                    raise ValueError(f"{npz}: vectors end after {start} of {shape[0]} rows")
+                vectors[start : start + n] = np.frombuffer(block, dtype=dtype).reshape(n, shape[1])
+    return recids, vectors
+
+
 class DenseIndex:
     """Nearest INSPIRE records to a question by meaning (cosine similarity of the model's embeddings)."""
 
     def __init__(self, path: Path, embedder: Any = None) -> None:
-        import numpy as np
-
         meta = json.loads((path / "index.json").read_text())
         self.path, self.model, self.prefix = path, meta["model"], meta.get("query_prefix", "")
         self.newest = meta.get("newest")
         # float32 in memory: a matrix-vector product in ~50 ms for 836k records (float16 is ~20x slower in numpy)
-        with np.load(path / "index.npz") as arrays:
-            self._vectors = arrays["vectors"].astype(np.float32)
-            self._recids = arrays["recids"]
+        self._recids, self._vectors = load_arrays(path / "index.npz")
         if len(self._recids) != len(self._vectors):
             raise ValueError(f"{path}: {len(self._recids)} record ids for {len(self._vectors)} vectors")
         self.records = len(self._recids)

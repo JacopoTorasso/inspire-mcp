@@ -58,12 +58,75 @@ def test_dense_index_rejects_mismatched_files(tmp_path):
         DenseIndex(tmp_path, embedder=FakeEmbedder())
 
 
+def test_vectors_load_block_by_block_as_float32(tmp_path):
+    from inspire_mcp.dense import load_arrays, save
+
+    rng = np.random.default_rng(0)
+    vectors = rng.standard_normal((10, 4)).astype(np.float32)
+    save(tmp_path, np.arange(100, 110), vectors, "fake", "2026-11-01")
+    recids, loaded = load_arrays(tmp_path / "index.npz", rows=3)  # blocks of 3, 3, 3 and 1 rows
+    with np.load(tmp_path / "index.npz") as arrays:
+        expected = arrays["vectors"].astype(np.float32)
+    assert loaded.dtype == np.float32 and np.array_equal(loaded, expected)
+    assert recids.tolist() == list(range(100, 110))
+
+
+def test_truncated_vectors_are_refused(tmp_path):
+    import zipfile
+
+    from inspire_mcp.dense import load_arrays
+
+    header = np.lib.format.header_data_from_array_1_0(np.zeros((4, 2), dtype=np.float16))
+    with zipfile.ZipFile(tmp_path / "index.npz", "w") as archive:
+        with archive.open("recids.npy", "w") as f:
+            np.lib.format.write_array(f, np.arange(4))
+        with archive.open("vectors.npy", "w") as f:  # a header for 4 rows, data for 3
+            np.lib.format.write_array_header_1_0(f, header)
+            f.write(np.zeros((3, 2), dtype=np.float16).tobytes())
+    with pytest.raises(ValueError, match="after 2 of 4 rows"):
+        load_arrays(tmp_path / "index.npz", rows=2)
+
+
 class FixedDense:
     def __init__(self, recids):
         self.recids = recids
 
     def search(self, question, k):
         return self.recids[:k]
+
+
+class CountingDense(FixedDense):
+    """Records how many worker threads are inside `search` at once."""
+
+    def __init__(self, recids):
+        import threading
+
+        super().__init__(recids)
+        self.active = self.peak = 0
+        self._lock = threading.Lock()
+
+    def search(self, question, k):
+        import time
+
+        with self._lock:
+            self.active += 1
+            self.peak = max(self.peak, self.active)
+        time.sleep(0.05)
+        with self._lock:
+            self.active -= 1
+        return super().search(question, k)
+
+
+@respx.mock
+async def test_concurrent_searches_query_the_dense_index_one_at_a_time():
+    import asyncio
+
+    respx.get(f"{BASE_URL}/literature").mock(return_value=httpx.Response(200, json=hits(ATLAS_HIGGS)))
+    index = CountingDense([1124337])
+    async with InspireClient(min_interval=0) as client:
+        pools = await asyncio.gather(*(candidates(client, f"higgs boson {i}", pool=10, dense=index) for i in range(4)))
+    assert all(docs for docs, _, _ in pools)
+    assert index.peak == 1
 
 
 @respx.mock
