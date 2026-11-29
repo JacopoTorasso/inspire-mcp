@@ -1,4 +1,5 @@
 import asyncio
+import threading
 import time
 
 import httpx
@@ -7,6 +8,7 @@ from mcp import Client
 
 from inspire_mcp import InspireClient, build_server
 from inspire_mcp.client import BASE_URL
+from inspire_mcp.semantic import semantic_search
 
 from .conftest import ATLAS_HIGGS, hits
 
@@ -44,6 +46,40 @@ async def test_reranking_does_not_block_other_requests():
     # slow one. With a blocked event loop it would finish after it.
     assert done["search"] < done["semantic"], done
     assert done["semantic"] >= 0.5
+
+
+class CountingThreads:
+    """Records how many worker threads are inside `scores` at once. It has no lock of its own, unlike the
+    real models, so any overlap comes from the callers."""
+
+    name = "threads"
+    fuse_with_inspire = False
+
+    def __init__(self) -> None:
+        self.active = self.peak = 0
+        self._lock = threading.Lock()
+
+    def scores(self, query, docs):
+        with self._lock:
+            self.active += 1
+            self.peak = max(self.peak, self.active)
+        time.sleep(0.05)
+        with self._lock:
+            self.active -= 1
+        return [0.0 for _ in docs]
+
+
+@respx.mock
+async def test_concurrent_searches_wait_for_the_model_without_holding_threads():
+    respx.get(f"{BASE_URL}/literature").mock(return_value=httpx.Response(200, json=hits(ATLAS_HIGGS)))
+    reranker = CountingThreads()
+    async with InspireClient(min_interval=0) as client:
+        results = await asyncio.gather(
+            *(semantic_search(client, f"higgs boson {i}", reranker=reranker) for i in range(6))
+        )
+    assert len(results) == 6
+    # Searches queue on the event loop; only the one running inference holds a worker thread.
+    assert reranker.peak == 1
 
 
 def test_readyz_waits_for_warmup_and_metrics_count_calls():

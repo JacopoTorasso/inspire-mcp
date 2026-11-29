@@ -509,16 +509,11 @@ async def _semantic(
 ) -> SemanticResult:
     k, pool = _clamp(size, 1, 25), _clamp(pool, 10, 100)
     influential = pool // 2 if prefer_influential else 0
-    try:
-        return await semantic_search(
-            inspire, question, k=k, pool=pool, reranker=reranker, influential=influential, dense=dense
-        )
-    except RuntimeError:
-        # e.g. the model failed at inference time: degrade to lexical reranking instead of failing the call
-        log.warning("semantic reranker failed, falling back to BM25")
-        return await semantic_search(
-            inspire, question, k=k, pool=pool, reranker=BM25Reranker(), influential=influential, dense=dense
-        )
+    # A model failing at inference time degrades to BM25 inside semantic_search, on the same candidates.
+    # An InspireError propagates and becomes a tool error: retrying the retrieval would only double the wait.
+    return await semantic_search(
+        inspire, question, k=k, pool=pool, reranker=reranker, influential=influential, dense=dense
+    )
 
 
 def make_reranker(kind: str = "auto", model: str | None = None) -> Reranker:
