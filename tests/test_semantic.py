@@ -112,6 +112,30 @@ async def test_semantic_search_reranks_with_reranker_and_reports_retrieval():
     assert result.strict_hits == 0 and result.pool_size == 2 and result.reranker == "fixed"
 
 
+class ModelFailure(Exception):
+    """Like onnxruntime's Fail or InvalidArgument: an Exception, not a RuntimeError."""
+
+
+class BrokenReranker:
+    name = "broken"
+    fuse_with_inspire = False
+    prefilter = 25
+
+    def scores(self, query, docs):
+        raise ModelFailure("inference failed")
+
+
+@respx.mock
+async def test_model_failure_falls_back_to_bm25_on_the_same_candidates():
+    a, b = {**ATLAS_HIGGS, "control_number": 10}, {**ATLAS_HIGGS, "control_number": 20}
+    route = respx.get(f"{BASE_URL}/literature").mock(return_value=httpx.Response(200, json=hits(a, b)))
+    async with InspireClient(min_interval=0, cache_ttl=0) as client:
+        result = await semantic_search(client, "higgs boson discovery", k=2, reranker=BrokenReranker())
+    assert result.reranker == "bm25" and result.fusion == "rrf(reranker, inspire)"
+    assert {p.recid for p in result.papers} == {10, 20} and set(result.scores) == {10, 20}
+    assert route.call_count == 2  # strict and relaxed: the retrieval is not repeated
+
+
 class FakeEmbedding:
     """Stands in for fastembed.TextEmbedding: bag-of-letters vectors, counts how many texts it embeds."""
 

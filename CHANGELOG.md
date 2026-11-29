@@ -9,6 +9,14 @@ All notable changes. Versions follow [semantic versioning](https://semver.org).
   after the client's own retries, is a tool error, so an outage is not an empty list of papers.
 * `get_paper` (and `inspire-mcp paper`) asks for the record and its full-text files in one request
   instead of two: one slot of INSPIRE's rate limit and one round trip less.
+* A reranker that fails at inference time falls back to BM25 on the candidates already fetched, inside
+  `semantic_search` and `find_similar_papers`, instead of sending the whole retrieval again. The fallback
+  used to catch `RuntimeError` around the whole search: onnxruntime's errors are not `RuntimeError`, so
+  it missed the model failures it was meant for, and since `InspireError` is one, an INSPIRE outage was
+  taken for a model failure and retried, doubling the wait before the tool error.
+* Concurrent searches wait for the model on the event loop, not in worker threads: only the search
+  running inference holds a thread, so the default pool (CPUs + 4) stays free for the dense index and
+  model loading.
 
 ## 0.6.0
 

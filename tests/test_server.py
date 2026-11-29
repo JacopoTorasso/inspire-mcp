@@ -111,10 +111,12 @@ async def test_semantic_search_reports_an_upstream_failure():
             return httpx.Response(500)
         return httpx.Response(200, json=hits(ATLAS_HIGGS))
 
-    respx.get(f"{BASE_URL}/literature").mock(side_effect=respond)
+    route = respx.get(f"{BASE_URL}/literature").mock(side_effect=respond)
     async with Client(server()) as client:
         result = await client.call_tool("semantic_search", {"question": "higgs boson discovery"})
     assert result.is_error and "HTTP 500" in result.content[0].text
+    # InspireError is a RuntimeError: it must not pass for a model failure and send the retrieval again.
+    assert route.call_count == 2
 
 
 @respx.mock

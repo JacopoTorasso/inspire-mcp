@@ -21,11 +21,13 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import logging
 import math
 import os
 import re
 import sqlite3
 import threading
+import weakref
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -36,6 +38,8 @@ from .client import InspireClient, InspireError, Paper
 
 if TYPE_CHECKING:
     from .dense import DenseIndex
+
+log = logging.getLogger("inspire_mcp")
 
 STOPWORDS = frozenset(
     """a about after all also an and any are as at be been by can could did do does for from
@@ -367,6 +371,75 @@ async def _records(client: InspireClient, recids: list[int], known: dict[int, Pa
     return [p for r in recids if (p := known.get(r) or fetched.get(r))]
 
 
+_GATES: weakref.WeakKeyDictionary[Any, tuple[asyncio.AbstractEventLoop, asyncio.Lock]] = weakref.WeakKeyDictionary()
+
+
+async def _scores(reranker: Reranker, query: str, docs: Sequence[Paper]) -> list[float]:
+    """Scores from a worker thread, one inference per reranker at a time.
+
+    Models are CPU-bound and synchronous, so they run off the event loop. The models' own locks would
+    serialise concurrent calls too, but inside the threads: each waiting search would hold a thread of the
+    loop's small default pool (CPUs + 4), and other work sent to threads (the dense index, loading a
+    model) would queue behind them. Waiting here costs a coroutine, not a thread.
+    """
+    if not docs:
+        return []
+    loop = asyncio.get_running_loop()
+    entry = _GATES.get(reranker)
+    if entry is None or entry[0] is not loop:  # an asyncio.Lock belongs to one event loop
+        entry = _GATES[reranker] = (loop, asyncio.Lock())
+    async with entry[1]:
+        return await asyncio.to_thread(reranker.scores, query, docs)
+
+
+@dataclass
+class _Ranking:
+    order: list[int]
+    scores: dict[int, float]
+    reranker: str
+    fused: bool
+
+
+async def _rank(reranker: Reranker, query: str, docs: list[Paper], fuse: bool, keep: int) -> _Ranking:
+    """Order the candidates by the reranker, fused with INSPIRE's order when `fuse`.
+
+    With `keep`, the reranker scores only the `keep` candidates BM25 ranks highest; the rest follow in BM25
+    order. If the model fails at inference time, BM25 ranks every candidate, fused with INSPIRE's order,
+    so the call degrades instead of failing and the candidates already fetched are kept. Any exception
+    counts: onnxruntime's errors derive from Exception, not RuntimeError, and only the model runs here.
+    """
+    scored, rest = docs, []
+    if keep and len(docs) > keep:
+        bm25 = BM25Reranker().scores(query, docs)
+        ranked = [d for d, _ in sorted(zip(docs, bm25, strict=True), key=lambda x: -x[1])]
+        scored, rest = ranked[:keep], ranked[keep:]
+    name = reranker.name
+    try:
+        scores = await _scores(reranker, query, scored)
+    except Exception:
+        log.warning("reranker %s failed, falling back to BM25", name, exc_info=True)
+        fallback = BM25Reranker()
+        scored, rest, name, fuse = docs, [], fallback.name, True
+        scores = await asyncio.to_thread(fallback.scores, query, scored)
+    by_score = [d.recid for d, _ in sorted(zip(scored, scores, strict=True), key=lambda x: -x[1])]
+    by_score += [d.recid for d in rest]  # after the reranked ones, in BM25 order
+    order = rrf(by_score, [d.recid for d in docs]) if fuse else by_score
+    return _Ranking(order, {d.recid: round(s, 4) for d, s in zip(scored, scores, strict=True)}, name, fuse)
+
+
+def _result(docs: list[Paper], ranking: _Ranking, k: int, relaxed: str, strict_total: int) -> SemanticResult:
+    lookup = {d.recid: d for d in docs}
+    return SemanticResult(
+        papers=[lookup[r] for r in ranking.order[:k]],
+        scores=ranking.scores,
+        inspire_query=relaxed,
+        pool_size=len(docs),
+        strict_hits=strict_total,
+        reranker=ranking.reranker,
+        fusion="rrf(reranker, inspire)" if ranking.fused else "reranker only",
+    )
+
+
 async def semantic_search(
     client: InspireClient,
     question: str,
@@ -387,27 +460,8 @@ async def semantic_search(
     # A slow reranker reads only the candidates BM25 ranks highest: half the time, no measured loss.
     # Not with `influential`: those candidates are there because lexical relevance buries them.
     keep = 0 if influential else getattr(reranker, "prefilter", 0)
-    scored, rest = (docs, [])
-    if keep and len(docs) > keep:
-        bm25 = BM25Reranker().scores(question, docs)
-        ranked = [d for d, _ in sorted(zip(docs, bm25, strict=True), key=lambda x: -x[1])]
-        scored, rest = ranked[:keep], ranked[keep:]
-    # Models are CPU-bound and synchronous: run them in a worker thread so the event loop keeps serving.
-    scores = await asyncio.to_thread(reranker.scores, question, scored) if scored else []
-    by_score = [d.recid for d, _ in sorted(zip(scored, scores, strict=True), key=lambda x: -x[1])]
-    by_score += [d.recid for d in rest]  # after the reranked ones, in BM25 order
-    inspire_order = [d.recid for d in docs]
-    order = rrf(by_score, inspire_order) if fuse_with_inspire else by_score
-    lookup = {d.recid: d for d in docs}
-    return SemanticResult(
-        papers=[lookup[r] for r in order[:k]],
-        scores={d.recid: round(s, 4) for d, s in zip(scored, scores, strict=True)},
-        inspire_query=relaxed,
-        pool_size=len(docs),
-        strict_hits=strict_total,
-        reranker=reranker.name,
-        fusion="rrf(reranker, inspire)" if fuse_with_inspire else "reranker only",
-    )
+    ranking = await _rank(reranker, question, docs, fuse_with_inspire, keep)
+    return _result(docs, ranking, k, relaxed, strict_total)
 
 
 async def similar_papers(
@@ -419,17 +473,6 @@ async def similar_papers(
     reranker = reranker or BM25Reranker()
     docs, relaxed, strict_total = await candidates(client, seed, pool + 1)
     docs = [d for d in docs if d.recid != paper.recid][:pool]
-    scores = await asyncio.to_thread(reranker.scores, query_text, docs) if docs else []
-    by_score = [d.recid for d, _ in sorted(zip(docs, scores, strict=True), key=lambda x: -x[1])]
     fuse = getattr(reranker, "fuse_with_inspire", True)
-    order = rrf(by_score, [d.recid for d in docs]) if fuse else by_score
-    lookup = {d.recid: d for d in docs}
-    return SemanticResult(
-        papers=[lookup[r] for r in order[:k]],
-        scores={d.recid: round(s, 4) for d, s in zip(docs, scores, strict=True)},
-        inspire_query=relaxed,
-        pool_size=len(docs),
-        strict_hits=strict_total,
-        reranker=reranker.name,
-        fusion="rrf(reranker, inspire)" if fuse else "reranker only",
-    )
+    ranking = await _rank(reranker, query_text, docs, fuse, keep=0)
+    return _result(docs, ranking, k, relaxed, strict_total)
