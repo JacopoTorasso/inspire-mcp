@@ -76,8 +76,9 @@ async def test_retries_on_rate_limit(monkeypatch):
 async def test_http_error_raises():
     respx.get(f"{BASE_URL}/literature").mock(return_value=httpx.Response(500))
     async with InspireClient(min_interval=0) as client:
-        with pytest.raises(InspireError, match="500"):
+        with pytest.raises(InspireError, match="500") as raised:
             await client.search_literature("x")
+    assert raised.value.status == 500
 
 
 @respx.mock
